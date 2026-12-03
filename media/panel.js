@@ -502,7 +502,8 @@ function placeViewport(strip) {
 
 /**
  * Thin bar standing for the whole file, with a mark where each pending change sits.
- * Purely visual: the marks ignore the pointer, so a click on the strip is a click on the row.
+ * A click scrolls the editor to that point of the file (like the minimap) instead of toggling
+ * the row; on a deleted file there is nothing to scroll, so the click falls through to the row.
  * @param {{ totalLines: number, pendingCount: number, strip: { start: number, end: number, kind: string }[], isNew: boolean, isDeleted: boolean }} file
  */
 function changeStrip(file) {
@@ -523,11 +524,22 @@ function changeStrip(file) {
     frame.hidden = true;
     strip.appendChild(frame);
     placeViewport(strip);
+
+    strip.classList.add('file-strip-link');
+    strip.addEventListener('click', e => {
+      e.stopPropagation();
+      const rect = strip.getBoundingClientRect();
+      if (!(rect.width > 0) || !(file.totalLines > 0)) return;
+      const fraction = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      const line = Math.min(file.totalLines - 1, Math.floor(fraction * file.totalLines));
+      vscode.postMessage({ command: 'revealLine', filePath: file.filePath, line });
+    });
   }
   const lines = file.totalLines === 1 ? '1 line' : `${file.totalLines} lines`;
   strip.title = file.isDeleted ? `Deleted file (${lines})`
-    : file.isNew ? `New file (${lines})`
-    : `${file.pendingCount} change${file.pendingCount === 1 ? '' : 's'} in ${lines}`;
+    : (file.isNew ? `New file (${lines})`
+      : `${file.pendingCount} change${file.pendingCount === 1 ? '' : 's'} in ${lines}`)
+      + '. Click to scroll there.';
   return strip;
 }
 
