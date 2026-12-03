@@ -412,6 +412,7 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
     command: string;
     filePath?: string;
     hunkId?: string;
+    line?: number;
     folders?: string[];
     value?: boolean;
     text?: string;
@@ -548,7 +549,39 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
           await this.openHunk(msg.filePath, msg.hunkId);
         }
         break;
+      case 'revealLine':
+        if (msg.filePath && typeof msg.line === 'number') {
+          await this.revealLine(msg.filePath, msg.line);
+        }
+        break;
     }
+  }
+
+  /**
+   * Scroll an editor of the file so `line` (0-based) is in the middle, like a minimap click:
+   * the cursor stays where it is and focus stays in the panel. Uses the active editor when it
+   * shows the file, else any visible one, else opens the file (diff or normal editor, per settings).
+   */
+  private async revealLine(filePath: string, line: number): Promise<void> {
+    const showsFile = (e: vscode.TextEditor) =>
+      e.document.uri.scheme === 'file' && e.document.uri.fsPath === filePath;
+    const active = vscode.window.activeTextEditor;
+    let editor = active && showsFile(active) ? active : vscode.window.visibleTextEditors.find(showsFile);
+    if (!editor) {
+      if (this.stateManager.useDiffEditor) {
+        const baselineUri = vscode.Uri.file(filePath).with({ scheme: 'hunktracker-baseline' });
+        await vscode.commands.executeCommand('vscode.diff', baselineUri, vscode.Uri.file(filePath),
+          `${path.basename(filePath)} (Hunk Tracker)`, { preserveFocus: true });
+        const candidates = vscode.window.visibleTextEditors.filter(showsFile);
+        editor = candidates.find(e => e.viewColumn === undefined) ?? candidates[0];
+      } else {
+        editor = await vscode.window.showTextDocument(vscode.Uri.file(filePath), { preserveFocus: true });
+      }
+    }
+    if (!editor) return;
+    const target = Math.min(Math.max(0, Math.floor(line)), editor.document.lineCount - 1);
+    const pos = new vscode.Position(target, 0);
+    editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
   }
 
   /** Open a file and move the cursor to one of its hunks (diff or normal editor, per settings). */
