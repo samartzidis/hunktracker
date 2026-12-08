@@ -526,20 +526,60 @@ function changeStrip(file) {
     placeViewport(strip);
 
     strip.classList.add('file-strip-link');
-    strip.addEventListener('click', e => {
-      e.stopPropagation();
+    // Press and drag scrolls like the minimap: the pointer is captured, so the drag goes on
+    // outside the thin bar; at most one message per frame, and only when the line changes
+    let dragging = false;
+    let lastLine = -1;
+    let pendingX = null;
+    const lineAt = clientX => {
       const rect = strip.getBoundingClientRect();
-      if (!(rect.width > 0) || !(file.totalLines > 0)) return;
-      const fraction = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-      const line = Math.min(file.totalLines - 1, Math.floor(fraction * file.totalLines));
+      if (!(rect.width > 0) || !(file.totalLines > 0)) return -1;
+      const fraction = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+      return Math.min(file.totalLines - 1, Math.floor(fraction * file.totalLines));
+    };
+    const send = clientX => {
+      const line = lineAt(clientX);
+      if (line < 0 || line === lastLine) return;
+      lastLine = line;
       vscode.postMessage({ command: 'revealLine', filePath: file.filePath, line });
+    };
+    strip.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dragging = true;
+      lastLine = -1;
+      strip.setPointerCapture(e.pointerId);
+      send(e.clientX);
     });
+    strip.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      if (pendingX === null) {
+        requestAnimationFrame(() => {
+          const x = pendingX;
+          pendingX = null;
+          if (dragging && x !== null) send(x);
+        });
+      }
+      pendingX = e.clientX;
+    });
+    const endDrag = e => {
+      if (!dragging) return;
+      dragging = false;
+      pendingX = null;
+      if (e.type === 'pointerup') send(e.clientX);
+      if (strip.hasPointerCapture(e.pointerId)) strip.releasePointerCapture(e.pointerId);
+    };
+    strip.addEventListener('pointerup', endDrag);
+    strip.addEventListener('pointercancel', endDrag);
+    // The click that ends a press must not toggle the row
+    strip.addEventListener('click', e => e.stopPropagation());
   }
   const lines = file.totalLines === 1 ? '1 line' : `${file.totalLines} lines`;
   strip.title = file.isDeleted ? `Deleted file (${lines})`
     : (file.isNew ? `New file (${lines})`
       : `${file.pendingCount} change${file.pendingCount === 1 ? '' : 's'} in ${lines}`)
-      + '. Click to scroll there.';
+      + '. Click or drag to scroll there.';
   return strip;
 }
 

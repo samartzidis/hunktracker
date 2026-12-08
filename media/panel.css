@@ -578,7 +578,7 @@ body {
   overflow: hidden;
   background: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
 }
-.file-strip-link { cursor: pointer; }
+.file-strip-link { cursor: pointer; touch-action: none; user-select: none; }
 .strip-mark {
   position: absolute;
   top: 0;
