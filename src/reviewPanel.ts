@@ -76,6 +76,9 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
   /** Outstanding "is the pane still shown?" questions to the webview, by id. */
   private visibilityPings = new Map<number, (shown: boolean) => void>();
   private nextPingId = 0;
+  /** Strip clicks and drags: a reveal is running, and the newest line asked for meanwhile. */
+  private revealing = false;
+  private nextReveal: { filePath: string; line: number } | undefined;
 
   get loading(): boolean { return this._loading; }
 
@@ -551,9 +554,29 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
         break;
       case 'revealLine':
         if (msg.filePath && typeof msg.line === 'number') {
-          await this.revealLine(msg.filePath, msg.line);
+          await this.queueRevealLine(msg.filePath, msg.line);
         }
         break;
+    }
+  }
+
+  /**
+   * Dragging on a strip sends a stream of lines. Run one reveal at a time and keep only the
+   * newest request meanwhile, so the file is opened once and the editor ends where the pointer is.
+   */
+  private async queueRevealLine(filePath: string, line: number): Promise<void> {
+    this.nextReveal = { filePath, line };
+    if (this.revealing) return;
+    this.revealing = true;
+    try {
+      while (this.nextReveal) {
+        const next = this.nextReveal;
+        this.nextReveal = undefined;
+        await this.revealLine(next.filePath, next.line);
+      }
+    } finally {
+      this.revealing = false;
+      this.nextReveal = undefined;
     }
   }
 
