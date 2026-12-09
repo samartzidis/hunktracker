@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import {
-  looksBinary, isFileBinary, untrackableReason, BINARY_CHECK_BYTES, MAX_TRACKED_FILE_BYTES,
+  looksBinary, looksBinaryText, isFileBinary, untrackableReason, BINARY_CHECK_BYTES, MAX_TRACKED_FILE_BYTES,
 } from '../fileLimits';
 
 /** `length` bytes of 'a' with a NUL at `nulAt`. */
@@ -35,6 +35,23 @@ describe('fileLimits', () => {
 
     it('UTF-16 text counts as binary', () => {
       assert.equal(looksBinary(Buffer.from('﻿hello', 'utf16le')), true);
+    });
+  });
+
+  describe('looksBinaryText', () => {
+    it('decoded PNG bytes count as binary (a deleted file\'s stored baseline)', () => {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+      assert.equal(looksBinaryText(png.toString('utf-8')), true);
+    });
+
+    it('text, including non-ASCII and other control characters, is not binary', () => {
+      assert.equal(looksBinaryText('plain text\r\n\tαβγ €\x01\x1b[0m\n'), false);
+      assert.equal(looksBinaryText(''), false);
+    });
+
+    it('a NUL only after the first BINARY_CHECK_BYTES characters does not count', () => {
+      assert.equal(looksBinaryText('a'.repeat(BINARY_CHECK_BYTES) + '\0'), false);
+      assert.equal(looksBinaryText('a'.repeat(BINARY_CHECK_BYTES - 1) + '\0'), true);
     });
   });
 

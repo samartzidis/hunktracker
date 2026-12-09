@@ -7,7 +7,7 @@ import { log } from './log';
 import { normalizePath } from './pathNormalize';
 import { mapLimit } from './concurrency';
 import { mergeIgnorePatterns } from './ignorePatterns';
-import { isOverSizeLimit, isFileBinary } from './fileLimits';
+import { isOverSizeLimit, isFileBinary, looksBinaryText } from './fileLimits';
 import { ProgressReporter, type ProgressInfo } from './progress';
 
 /**
@@ -285,6 +285,9 @@ export class StateManager {
 
     const deleted = new Set(scan.deleted);
     const needContent = [...scan.deleted, ...scan.differing];
+    // A binary baseline stored before binary files were left out (a deleted file cannot be told
+    // apart by its disk content, so the baseline itself is checked): dropped, not reviewed
+    const binaryBaselines: string[] = [];
     let checked = 0;
     if (needContent.length > 0) this.report({ phase: 'checking', done: 0, total: needContent.length });
     await mapLimit(needContent, DISK_READ_CONCURRENCY, async filePath => {
@@ -292,6 +295,10 @@ export class StateManager {
         const baseline = await g.getBaseline(filePath);
         if (baseline === undefined) {
           skippedNoBaseline.push(filePath);
+          return;
+        }
+        if (looksBinaryText(baseline)) {
+          binaryBaselines.push(filePath);
           return;
         }
         // Different bytes are not always different text (a file with invalid UTF-8 decodes to the
@@ -317,6 +324,10 @@ export class StateManager {
         this.report({ phase: 'checking', done: ++checked, total: needContent.length });
       }
     });
+    if (binaryBaselines.length > 0) {
+      log(`${binaryBaselines.length} binary baseline(s), no longer tracked: ${logFileList(binaryBaselines, this.workspaceRoot)}`);
+      this.gitQueue = this.gitQueue.then(() => g.removeFileBatch(binaryBaselines)).catch(err => { log(`git queue error: ${err}`); });
+    }
     return { reviewing, idle, skippedNoBaseline };
   }
 
