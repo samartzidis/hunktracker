@@ -29,6 +29,15 @@ export function looksBinary(bytes: Uint8Array): boolean {
   return bytes.subarray(0, BINARY_CHECK_BYTES).indexOf(0) !== -1;
 }
 
+/**
+ * Whether decoded file text (such as a stored baseline) came from a binary file. A NUL byte survives
+ * UTF-8 decoding as U+0000, so this is the same rule as `looksBinary`. Needed for a deleted file,
+ * whose baseline may have been stored before binary files were left out: there is no disk file to read.
+ */
+export function looksBinaryText(text: string): boolean {
+  return text.slice(0, BINARY_CHECK_BYTES).includes('\0');
+}
+
 /** Whether the file at `filePath` is binary. Reads only its beginning. False when it cannot be read. */
 export async function isFileBinary(filePath: string): Promise<boolean> {
   try {

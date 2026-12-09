@@ -9,7 +9,7 @@ import { computeHunks } from './diffEngine';
 import { log } from './log';
 import { normalizePath } from './pathNormalize';
 import { isInsideDotGit } from './ignorePatterns';
-import { untrackableReason, describeUntrackable, type UntrackableReason } from './fileLimits';
+import { untrackableReason, describeUntrackable, looksBinaryText, type UntrackableReason } from './fileLimits';
 
 // Transform gitignore rules from a sub-directory so they work in a single
 // root-level matcher. Adds the directory's relative path as prefix, handling
@@ -455,6 +455,8 @@ export class FileWatcher {
       }
       return;
     }
+    // A binary baseline (stored before binary files were left out): the file is not tracked
+    if (looksBinaryText(gitBaseline)) { this.forgetUntrackableFile(filePath, 'binary'); return; }
     // gitBaseline is '' (empty file) or has content — show deletion diff.
     // Pass '' as current content since file no longer exists on disk.
     // enterReviewing will detect isDeleted via !fs.existsSync.
