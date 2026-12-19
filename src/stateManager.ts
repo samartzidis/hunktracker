@@ -14,7 +14,7 @@ import { ProgressReporter, type ProgressInfo } from './progress';
  * Every file under `dir` that `shouldIgnore` lets through (ignored folders are not entered).
  * `onCount` gets the number of files found so far after each folder, for progress display.
  */
-async function collectWorkspaceFiles(
+export async function collectWorkspaceFiles(
   dir: string,
   shouldIgnore: ((filePath: string, isDirectory?: boolean) => boolean) | undefined,
   onCount?: (found: number) => void
@@ -667,12 +667,14 @@ export class StateManager {
       g.listTrackedFiles(),
     ]);
 
-    // Remove tracked files that are now ignored (from git and from in-memory state)
-    const allowedSet = new Set(allowedFiles);
-    const toRemove = trackedFiles.filter(fp => !allowedSet.has(fp));
+    // Remove tracked files that are now ignored (from git and from in-memory state). Ask the rules,
+    // not the disk walk: a tracked file missing from disk was deleted, not excluded, and stays
+    // pending as a deletion (load() put it there).
+    const toRemove = trackedFiles.filter(fp => shouldIgnore(fp));
+    const toRemoveSet = new Set(toRemove);
     // Also remove in-memory state entries that are ignored but have no git baseline (e.g. new files in reviewing)
-    for (const fp of this.state.keys()) {
-      if (!allowedSet.has(fp) && !toRemove.includes(fp)) {
+    for (const fp of [...this.state.keys()]) {
+      if (shouldIgnore(fp) && !toRemoveSet.has(fp)) {
         this.state.delete(fp);
       }
     }

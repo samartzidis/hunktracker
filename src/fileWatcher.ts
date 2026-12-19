@@ -4,12 +4,24 @@ import * as path from 'path';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const ignoreLib: ((options?: { ignoreCase?: boolean }) => import('ignore').Ignore) & typeof import('ignore') = require('ignore');
 type Ignore = import('ignore').Ignore;
-import { StateManager } from './stateManager';
+import { StateManager, collectWorkspaceFiles } from './stateManager';
+import { mapLimit } from './concurrency';
 import { computeHunks } from './diffEngine';
 import { log } from './log';
 import { normalizePath } from './pathNormalize';
 import { isInsideDotGit } from './ignorePatterns';
 import { untrackableReason, describeUntrackable, looksBinaryText, type UntrackableReason } from './fileLimits';
+
+/** Files of a newly appeared folder handled at once (each is read whole). */
+const FOLDER_FILE_CONCURRENCY = 8;
+
+async function isDirectory(p: string): Promise<boolean> {
+  try {
+    return (await fs.promises.stat(p)).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 // Transform gitignore rules from a sub-directory so they work in a single
 // root-level matcher. Adds the directory's relative path as prefix, handling
@@ -304,12 +316,40 @@ export class FileWatcher {
 
   private async onDiskCreate(uri: vscode.Uri): Promise<void> {
     const filePath = normalizePath(uri.fsPath);
-    const basename = path.basename(filePath);
     if (this._suppressed) return;
     const epoch = this.suppressEpoch;
     if (!this.stateManager.enabled) return;
     if (this.shouldIgnore(filePath)) return;
     if (this.selfEditFiles.has(filePath)) return;
+    if (await isDirectory(filePath)) {
+      await this.onDirectoryCreate(filePath, epoch);
+      return;
+    }
+    await this.onFileCreate(filePath, epoch);
+  }
+
+  /**
+   * A folder appeared. When a whole folder is moved or copied in from outside, the watcher may
+   * report only the folder and not the files inside it (seen on Windows for a moved folder), so each
+   * file is handled here as created. When the files are reported as well, the second handling of a
+   * file finds it already pending and only recomputes its hunks.
+   */
+  private async onDirectoryCreate(dirPath: string, epoch: number): Promise<void> {
+    const basename = path.basename(dirPath);
+    if (this.shouldIgnore(dirPath, true)) return;
+    const files = await collectWorkspaceFiles(dirPath, (p, isDir) => this.shouldIgnore(p, isDir));
+    if (this.suppressedSince(epoch)) { log(`onDiskCreate(${basename}): suppressed while reading, drop`); return; }
+    if (files.length === 0) return;
+    log(`onDiskCreate(${basename}): folder with ${files.length} file(s), handling each as created`);
+    await mapLimit(files, FOLDER_FILE_CONCURRENCY, async fp => {
+      if (this.suppressedSince(epoch) || !this.stateManager.enabled) return;
+      if (this.selfEditFiles.has(fp)) return;
+      await this.onFileCreate(fp, epoch);
+    });
+  }
+
+  private async onFileCreate(filePath: string, epoch: number): Promise<void> {
+    const basename = path.basename(filePath);
     // Over the size limit or binary: not tracked, so never read whole (and forgotten if it was tracked)
     const untrackable = await untrackableReason(filePath);
     if (untrackable) { this.forgetUntrackableFile(filePath, untrackable); return; }
@@ -431,10 +471,15 @@ export class FileWatcher {
         this.onStateChanged();
       }
 
-      // When a directory is externally deleted, VSCode's FileSystemWatcher only
-      // fires onDidDelete for the directory itself, not for individual files
-      // inside it. Clean up any child state entries whose paths start with this
-      // directory prefix so they don't remain as stale ghosts in the panel.
+      // When a directory is externally deleted (or moved away), VSCode's FileSystemWatcher only
+      // fires onDidDelete for the directory itself, not for individual files inside it. Its files
+      // with a baseline that were not pending (unchanged, so not in the state) are found in the
+      // store; without this a moved folder would keep its baselines at the old paths unseen.
+      const trackedChildren = await git.listTrackedUnder(filePath);
+      if (this.suppressedSince(epoch)) { log(`onDiskDelete(${basename}): suppressed while reading, drop`); return; }
+
+      // Clean up any child state entries whose paths start with this directory prefix
+      // so they don't remain as stale ghosts in the panel.
       const dirPrefix = filePath + path.sep;
       const allFiles = this.stateManager.getAllFiles();
       let childrenCleaned = 0;
@@ -453,6 +498,7 @@ export class FileWatcher {
         log(`onDiskDelete(${basename}): cleaned ${childrenCleaned} child file(s) from deleted directory`);
         this.onStateChanged();
       }
+      await this.showDeletedChildren(basename, trackedChildren, epoch);
       return;
     }
     // A binary baseline (stored before binary files were left out): the file is not tracked
@@ -461,6 +507,34 @@ export class FileWatcher {
     // Pass '' as current content since file no longer exists on disk.
     // enterReviewing will detect isDeleted via !fs.existsSync.
     this.enterReviewing(filePath, gitBaseline, '');
+  }
+
+  /**
+   * Show the files of a deleted folder that have a baseline but were not pending as deleted files.
+   * Files that are back on disk (the folder was restored) or got a state meanwhile are left alone.
+   */
+  private async showDeletedChildren(dirName: string, trackedChildren: string[], epoch: number): Promise<void> {
+    const git = this.stateManager.git;
+    const gone = trackedChildren.filter(fp => !this.stateManager.getFile(fp) && !fs.existsSync(fp));
+    if (!git || gone.length === 0) return;
+    const baselines = await git.getBaselines(gone);
+    if (this.suppressedSince(epoch)) { log(`onDiskDelete(${dirName}): suppressed while reading, drop`); return; }
+    const binary: string[] = [];
+    let shown = 0;
+    for (const fp of gone) {
+      const baseline = baselines.get(fp);
+      if (baseline === undefined || this.stateManager.getFile(fp) || fs.existsSync(fp)) continue;
+      // A binary baseline (stored before binary files were left out): not tracked, drop it
+      if (looksBinaryText(baseline)) { binary.push(fp); continue; }
+      this.stateManager.setFile(fp, { status: 'reviewing', baseline });
+      shown++;
+    }
+    for (const fp of binary) this.stateManager.removeFile(fp);
+    if (binary.length > 0) log(`onDiskDelete(${dirName}): ${binary.length} binary baseline(s) in deleted directory, no longer tracked`);
+    if (shown > 0) {
+      log(`onDiskDelete(${dirName}): ${shown} file(s) with a baseline deleted with the directory, reviewing as deleted`);
+      this.onStateChanged();
+    }
   }
 
   private async onDiskChange(uri: vscode.Uri): Promise<void> {

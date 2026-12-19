@@ -305,10 +305,15 @@ suite('hunktracker ignore/gitignore integration', function () {
     // 2. Remove in-memory reviewing state for tmpdir/tracked.txt
     await writeFileViaVSCode(path.join(root, '.gitignore'), 'tmpdir/\n');
 
-    // Wait for git to remove the baseline
-    await waitForCondition(() => !gitListTracked(root).includes('tmpdir/tracked.txt'), 15000, 200);
+    // Wait for git to remove the baseline. Ask for keep.txt in the same read: gitListTracked returns
+    // [] when git.exe reads the index while the extension rewrites it, and an empty list would
+    // satisfy "tracked.txt is gone" on its own.
+    let tracked: string[] = [];
+    await waitForCondition(() => {
+      tracked = gitListTracked(root);
+      return tracked.includes('keep.txt') && !tracked.includes('tmpdir/tracked.txt');
+    }, 15000, 200);
 
-    const tracked = gitListTracked(root);
     assert.ok(!tracked.includes('tmpdir/tracked.txt'),
       'tmpdir/tracked.txt should be removed from git after syncIgnoreState');
     assert.ok(tracked.includes('keep.txt'), 'keep.txt should still be tracked');
