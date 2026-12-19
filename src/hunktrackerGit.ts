@@ -318,7 +318,7 @@ export class HunktrackerGit {
     }
   }
 
-  /** Remove a file's baseline. */
+  /** Remove a file's baseline, or every baseline under a folder when `filePath` is one. */
   async removeFile(filePath: string): Promise<void> {
     await this.initGit();
     if (!this.canWrite('removeFile')) return;
@@ -326,6 +326,10 @@ export class HunktrackerGit {
     try {
       await this.withIndex(index => {
         if (index.has({ filepath: rel })) index.delete({ filepath: rel });
+        const prefix = rel + '/';
+        for (const entryRel of [...index.entriesMap.keys()]) {
+          if (entryRel.startsWith(prefix)) index.delete({ filepath: entryRel });
+        }
       });
     } catch (err) {
       this.log(`removeFile failed for ${rel}: ${err}`);
@@ -564,6 +568,21 @@ export class HunktrackerGit {
       return rels.map(rel => normalizePath(path.join(this.workTree, rel)));
     } catch (err) {
       this.log(`listTrackedFiles failed: ${err}`);
+      return [];
+    }
+  }
+
+  /** Absolute paths of the files that have a baseline inside the folder `dirPath`, at any depth. */
+  async listTrackedUnder(dirPath: string): Promise<string[]> {
+    await this.initGit();
+    const rel = toGitRelPath(this.workTree, dirPath);
+    if (!rel || rel === '.') return [];
+    const prefix = rel + '/';
+    try {
+      const rels = await this.withIndex(index => [...index.entriesMap.keys()].filter(r => r.startsWith(prefix)));
+      return rels.map(r => normalizePath(path.join(this.workTree, r)));
+    } catch (err) {
+      this.log(`listTrackedUnder failed: ${err}`);
       return [];
     }
   }

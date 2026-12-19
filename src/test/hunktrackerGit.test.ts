@@ -330,6 +330,42 @@ describe('HunktrackerGit', () => {
       assert.strictEqual(await g2.getBaseline(path.join(newDir, 'b.txt')), 'bbb\n');
       fs.rmSync(dir2, { recursive: true, force: true });
     });
+
+    it('listTrackedUnder lists the files of a folder at any depth, and nothing else', async () => {
+      const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'hunktracker-under-'));
+      const root = dir2;
+      const g2 = new HunktrackerGit(path.join(dir2, '.vscode', 'hunktracker'), root);
+      await g2.initGit();
+      const inner = path.join(root, 'bt', 'a.txt');
+      const deep = path.join(root, 'bt', 'sub', 'b.txt');
+      const sibling = path.join(root, 'bt2', 'c.txt'); // same prefix, different folder
+      const top = path.join(root, 'bt.txt');
+      for (const fp of [inner, deep, sibling]) fs.mkdirSync(path.dirname(fp), { recursive: true });
+      await snapshotMany(g2, [inner, deep, sibling, top].map(filePath => ({ filePath, content: 'x\n' })));
+      assert.deepStrictEqual((await g2.listTrackedUnder(path.join(root, 'bt'))).sort(), [inner, deep].sort());
+      assert.deepStrictEqual(await g2.listTrackedUnder(path.join(root, 'none')), []);
+      assert.deepStrictEqual(await g2.listTrackedUnder(root), [], 'the work tree itself is not a folder to list');
+      fs.rmSync(dir2, { recursive: true, force: true });
+    });
+
+    it('removeFile on a folder removes every baseline under it, and nothing else', async () => {
+      const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'hunktracker-rmdir-'));
+      const root = dir2;
+      const g2 = new HunktrackerGit(path.join(dir2, '.vscode', 'hunktracker'), root);
+      await g2.initGit();
+      const inner = path.join(root, 'bt', 'a.txt');
+      const deep = path.join(root, 'bt', 'sub', 'b.txt');
+      const sibling = path.join(root, 'bt2', 'c.txt');
+      const top = path.join(root, 'bt.txt');
+      for (const fp of [inner, deep, sibling]) fs.mkdirSync(path.dirname(fp), { recursive: true });
+      await snapshotMany(g2, [inner, deep, sibling, top].map(filePath => ({ filePath, content: 'x\n' })));
+      await g2.removeFile(path.join(root, 'bt'));
+      assert.deepStrictEqual((await g2.listTrackedFiles()).sort(), [sibling, top].sort());
+      // A plain file still works as before
+      await g2.removeFile(top);
+      assert.deepStrictEqual(await g2.listTrackedFiles(), [sibling]);
+      fs.rmSync(dir2, { recursive: true, force: true });
+    });
   });
 
   describe('settings', () => {
