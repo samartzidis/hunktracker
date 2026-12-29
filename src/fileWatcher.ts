@@ -50,6 +50,9 @@ function prefixGitignoreRules(content: string, prefix: string): string {
   }).join('\n');
 }
 
+/** How long to wait after the last edit before comparing and refreshing. */
+const EDIT_REFRESH_DELAY_MS = 100;
+
 export class FileWatcher {
   private disposables: vscode.Disposable[] = [];
   private selfEditFiles: Set<string> = new Set();
@@ -57,7 +60,9 @@ export class FileWatcher {
   private pendingUserDeletes: Set<string> = new Set();
   // Old paths of in-progress user renames — suppress onDiskDelete without extra git ops
   private pendingRenameOldPaths: Set<string> = new Set();
-  private debounceTimers: Map<string, NodeJS.Timeout> = new Map();
+  // Files under review whose text was edited since the last refresh, by path, and the timer that handles them
+  private editedDocs: Map<string, vscode.TextDocument> = new Map();
+  private editTimer: NodeJS.Timeout | undefined;
   private onStateChanged: () => void;
   private onIgnoreRulesChanged: (() => void) | undefined;
   // Compiled ignore instance from workspace .gitignore
@@ -608,28 +613,38 @@ export class FileWatcher {
     this.enterReviewing(filePath, gitBaseline, diskContent);
   }
 
+  /**
+   * The only handler for text edits. It runs on every keystroke in any file, so it must stay cheap:
+   * comparing here would block the extension host, and with it every other extension.
+   */
   private onDocumentChange(e: vscode.TextDocumentChangeEvent): void {
+    if (e.contentChanges.length === 0) return; // only the unsaved/saved marker changed
     if (this._suppressed) return;
     if (!this.stateManager.enabled) return;
     if (e.document.uri.scheme !== 'file') return;
     const filePath = normalizePath(e.document.uri.fsPath);
 
-    if (this.shouldIgnore(filePath)) return;
+    if (!this.stateManager.isReviewing(filePath)) return;
     if (this.selfEditFiles.has(filePath)) return;
+    if (this.shouldIgnore(filePath)) return;
 
-    const fileState = this.stateManager.getFile(filePath);
-    if (fileState?.status !== 'reviewing') return;
+    // Wait for a short pause, so a burst of edits (in one file or many) causes one refresh
+    this.editedDocs.set(filePath, e.document);
+    clearTimeout(this.editTimer);
+    this.editTimer = setTimeout(() => this.handleEditedDocs(), EDIT_REFRESH_DELAY_MS);
+  }
 
-    // Already has diff — recompute hunks against baseline
-    const existing = this.debounceTimers.get(filePath);
-    if (existing) clearTimeout(existing);
-    const timer = setTimeout(() => {
-      this.debounceTimers.delete(filePath);
-      const latestState = this.stateManager.getFile(filePath);
-      if (!latestState || latestState.status !== 'reviewing') return;
-      this.recomputeHunks(filePath, latestState.baseline, e.document.getText());
-    }, 50);
-    this.debounceTimers.set(filePath, timer);
+  private handleEditedDocs(): void {
+    const edited = [...this.editedDocs];
+    this.editedDocs.clear();
+    let changed = false;
+    for (const [filePath, doc] of edited) {
+      const fileState = this.stateManager.getFile(filePath);
+      if (fileState?.status !== 'reviewing') continue;
+      this.exitIfNoHunks(filePath, fileState.baseline, doc.getText());
+      changed = true;
+    }
+    if (changed) this.onStateChanged();
   }
 
   private enterReviewing(filePath: string, baseline: string | null, current: string): void {
@@ -645,24 +660,20 @@ export class FileWatcher {
   }
 
   private recomputeHunks(filePath: string, baseline: string | null, current: string): void {
-    if (computeHunks(baseline, current).length === 0) {
-      // No diff remaining — exit reviewing.
-      // For null-baseline (new) files with empty current, keep reviewing
-      // so the user can still accept/discard.
-      if (baseline === null && current === '') {
-        this.onStateChanged();
-        return;
-      }
-      this.stateManager.exitReviewing(filePath);
-    }
+    this.exitIfNoHunks(filePath, baseline, current);
     this.onStateChanged();
   }
 
+  private exitIfNoHunks(filePath: string, baseline: string | null, current: string): void {
+    if (computeHunks(baseline, current).length > 0) return;
+    // A new file (null baseline) that is empty stays in review, so the user can still accept/discard it
+    if (baseline === null && current === '') return;
+    this.stateManager.exitReviewing(filePath);
+  }
+
   dispose(): void {
-    for (const timer of this.debounceTimers.values()) {
-      clearTimeout(timer);
-    }
-    this.debounceTimers.clear();
+    clearTimeout(this.editTimer);
+    this.editedDocs.clear();
     this.pendingUserDeletes.clear();
     this.pendingRenameOldPaths.clear();
     this.disposables.forEach(d => d.dispose());
