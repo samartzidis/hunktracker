@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { StateManager } from './stateManager';
 import { FileWatcher } from './fileWatcher';
-import { computeHunks, hunkId } from './diffEngine';
+import { computeHunks, hunkId, type ParsedHunk } from './diffEngine';
 import { sortFiles } from './fileOrder';
 import { computeStripMarks, countLines, type StripMark } from './changeStrip';
 import { log } from './log';
@@ -328,7 +328,13 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
     this.view.webview.postMessage({ type: 'openSettings' });
   }
 
+  /** The comparisons behind the last panel state, by file: comparing a big file can take seconds. */
+  private compared = new Map<string, { baseline: string | null; current: string; hunks: ParsedHunk[] }>();
+
   private buildPanelState(): PanelState {
+    // Files whose texts did not change reuse their comparison; files no longer in review drop out
+    const previous = this.compared;
+    this.compared = new Map();
     const files: PanelFile[] = [];
     let totalAdded = 0;
     let totalRemoved = 0;
@@ -348,7 +354,12 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
         }
       }
 
-      const pendingHunks = computeHunks(fileState.baseline, currentContent);
+      const { baseline } = fileState;
+      const known = previous.get(filePath);
+      const pendingHunks = known && known.baseline === baseline && known.current === currentContent
+        ? known.hunks
+        : computeHunks(baseline, currentContent);
+      this.compared.set(filePath, { baseline, current: currentContent, hunks: pendingHunks });
       const isNew = fileState.baseline === null;
       const isDeleted = !fileExists && fileState.baseline !== null;
       // Show 0-hunk entries for new files (null baseline, e.g. new empty file)

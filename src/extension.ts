@@ -179,14 +179,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ getR
     vscode.window.onDidChangeTextEditorVisibleRanges(e => {
       if (e.textEditor === vscode.window.activeTextEditor) reportViewport(e.textEditor);
     }),
-    vscode.workspace.onDidChangeTextDocument(e => {
-      if (e.document.uri.scheme !== 'file') return;
-      const editor = vscode.window.visibleTextEditors.find(
-        ed => ed.document.uri.fsPath === e.document.uri.fsPath
-      );
-      if (editor) decorationManager?.refresh([editor]);
-      reviewPanel?.refresh();
-    }),
+    // Text edits are handled in FileWatcher.onDocumentChange, which calls onStateChanged when needed
   );
 
   reviewPanel = new ReviewPanel(context, stateManager, fileWatcher, onStateChanged, fireBaselineChange, closeStaleTabs);
