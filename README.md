@@ -22,6 +22,8 @@ Review in-line file changes made in Visual Studio Code by AI coding assistants l
 
 - **Clean projects.** Settings and baselines live in the editor's own storage, never in the project, so nothing needs adding to `.gitignore`.
 
+- **Updates on request.** The settings screen can check GitHub for a new version and install it. Nothing is checked until asked.
+
 ## Installation
 
 1. Get `hunktracker-<version>.vsix` from the [Releases](https://github.com/samartzidis/hunktracker/releases) page.

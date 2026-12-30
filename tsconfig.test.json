@@ -22,7 +22,8 @@
     "src/progress.ts",
     "src/ignorePatterns.ts",
     "src/storageCleanup.ts",
-    "src/proposedApi.ts"
+    "src/proposedApi.ts",
+    "src/updater.ts"
   ],
   "exclude": [
     "node_modules",

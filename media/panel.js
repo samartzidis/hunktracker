@@ -13,6 +13,8 @@ let view = 'main';
 let isLoading = false;
 /** The "Global scoped" checkbox next to the exclude pattern input; kept across re-renders */
 let addGlobalPattern = false;
+/** Running version and the state of the update check (settings screen, Updates section) */
+let updateInfo = { currentVersion: '', status: /** @type {{ kind: string, version?: string, message?: string }} */ ({ kind: 'idle' }) };
 
 // Logo image (media/logo.svg), URI injected by reviewPanel.getHtml via <body data-logo>
 const LOGO_URI = document.body.dataset.logo || '';
@@ -401,6 +403,14 @@ function renderSettingsScreen(state) {
   body.appendChild(gitignoreSection);
   body.appendChild(behaviorSection);
 
+  // ── Updates ──
+  const updateSection = el('div', 'settings-section');
+  updateSection.appendChild(el('div', 'settings-section-title', 'Updates'));
+  const updateContent = el('div');
+  updateContent.id = 'update-content';
+  updateSection.appendChild(updateContent);
+  body.appendChild(updateSection);
+
   // ── Disable ──
   const disableSection = el('div', 'settings-section settings-section-danger');
   disableSection.appendChild(el('div', 'settings-section-title', 'Danger Zone'));
@@ -411,6 +421,47 @@ function renderSettingsScreen(state) {
   body.appendChild(disableSection);
 
   app.appendChild(body);
+  renderUpdateContent();
+}
+
+/** Fills the Updates section alone, so a status change does not rebuild (and scroll) the settings screen. */
+function renderUpdateContent() {
+  const content = document.getElementById('update-content');
+  if (!content) return;
+  content.innerHTML = '';
+  const { currentVersion, status } = updateInfo;
+  /** @type {Record<string, string>} */
+  const texts = {
+    idle: 'New versions are published on GitHub. Nothing is checked until you ask.',
+    checking: 'Checking…',
+    upToDate: 'This is the latest version.',
+    available: `Version ${status.version} is available.`,
+    installing: `Installing version ${status.version}…`,
+    installed: `Version ${status.version} is installed. It starts running the next time VS Code reloads.`,
+    error: status.message || 'Something went wrong.',
+  };
+  content.appendChild(el('div', 'settings-check-label', `Version ${currentVersion}`));
+  const text = el('p', 'settings-section-desc', texts[status.kind] || '');
+  text.setAttribute('role', 'status');
+  content.appendChild(text);
+
+  const line = el('div', 'settings-select-line');
+  /** @param {string} label @param {string} command */
+  const add = (label, command) => {
+    const button = btn(label, 'btn-secondary', () => vscode.postMessage({ command }));
+    line.appendChild(button);
+    return button;
+  };
+  if (status.kind === 'available') {
+    add('Update', 'installUpdate');
+  } else if (status.kind === 'installing') {
+    add('Update', 'installUpdate').disabled = true;
+  } else if (status.kind !== 'installed') {
+    add('Check for updates', 'checkForUpdates').disabled = status.kind === 'checking';
+  }
+  if (status.kind === 'available') add('Release notes', 'openReleases');
+  if (status.kind === 'error') add('Open releases page', 'openReleases');
+  content.appendChild(line);
 }
 
 /**
@@ -719,6 +770,9 @@ window.addEventListener('message', event => {
     } else {
       render(msg.state);
     }
+  } else if (msg.type === 'updateStatus') {
+    updateInfo = { currentVersion: msg.currentVersion, status: msg.status };
+    renderUpdateContent();
   } else if (msg.type === 'viewport') {
     editorViewport = msg.viewport || null;
     document.querySelectorAll('.file-strip').forEach(placeViewport);
