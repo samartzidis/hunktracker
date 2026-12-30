@@ -6,6 +6,7 @@ import { FileWatcher } from './fileWatcher';
 import { ReviewPanel } from './reviewPanel';
 import { computeHunks, hunkId } from './diffEngine';
 import { log } from './log';
+import type { FileState } from './types';
 
 export function registerCommands(
   context: vscode.ExtensionContext,
@@ -89,12 +90,48 @@ export async function acceptAllFiles(
   onStateChanged();
 }
 
-export async function discardAllFiles(
+/** What discarding `files` does, with the number of files restored and deleted (a part that is zero is left out). */
+export function discardAllQuestion(files: Iterable<FileState>): string {
+  let restored = 0;
+  let created = 0;
+  for (const f of files) {
+    if (f.baseline === null) created++; else restored++;
+  }
+  const num = (n: number) => n.toLocaleString('en-US');
+  const parts: string[] = [];
+  if (restored > 0) parts.push(`${num(restored)} will be restored to ${restored === 1 ? 'its' : 'their'} previous content`);
+  if (created > 0) parts.push(`${num(created)} new file${created === 1 ? '' : 's'} will be deleted`);
+  const total = restored + created;
+  return `Discard changes in ${num(total)} file${total === 1 ? '' : 's'}? ${parts.join(' and ')}.`;
+}
+
+/** The whole-list Discard button: ask first, and do nothing unless the user confirms. */
+export async function confirmDiscardAll(
   stateManager: StateManager,
   fileWatcher: FileWatcher,
   onStateChanged: () => void
 ): Promise<void> {
-  for (const [filePath] of Array.from(stateManager.getAllFiles().entries())) {
+  // Files can still enter the list while the dialog is open. Only the ones counted in the
+  // question are discarded, so a file the user was not told about is never deleted.
+  const files = new Map(stateManager.getAllFiles());
+  if (files.size === 0) return;
+  const discard = 'Discard';
+  const choice = await vscode.window.showWarningMessage(discardAllQuestion(files.values()), { modal: true }, discard);
+  if (choice !== discard) {
+    log(`discardAll: cancelled, ${files.size} file(s) left as they are`);
+    return;
+  }
+  log(`discardAll: confirmed for ${files.size} file(s)`);
+  await discardAllFiles(stateManager, fileWatcher, onStateChanged, Array.from(files.keys()));
+}
+
+export async function discardAllFiles(
+  stateManager: StateManager,
+  fileWatcher: FileWatcher,
+  onStateChanged: () => void,
+  filePaths: string[] = Array.from(stateManager.getAllFiles().keys())
+): Promise<void> {
+  for (const filePath of filePaths) {
     try {
       await discardFileByPath(stateManager, fileWatcher, filePath, () => {});
     } catch (err) { log(`discardAllFiles: failed to restore ${filePath}: ${err}`); }

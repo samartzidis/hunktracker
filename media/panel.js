@@ -51,8 +51,8 @@ function appendIcon(parent) {
   const img = el('img');
   img.src = LOGO_URI;
   img.alt = '';
-  img.width = 72;
-  img.height = 72;
+  img.width = 56;
+  img.height = 56;
   img.draggable = false;
   wrap.appendChild(img);
   parent.appendChild(wrap);
@@ -239,7 +239,7 @@ function renderSettingsScreen(state) {
     vscode.postMessage({ command: 'setAutoRevealPanel', value: autoRevealCheckbox.checked });
   });
   autoRevealDescRow.appendChild(autoRevealCheckbox);
-  autoRevealDescRow.appendChild(el('span', 'settings-check-desc', 'Applies to all projects (user setting). When a file gets new pending changes, bring this view up without taking keyboard focus, and hide it again when nothing is pending. Meant for a side-bar layout; in the bottom panel it would switch away from Terminal'));
+  autoRevealDescRow.appendChild(el('span', 'settings-check-desc', 'Applies to all projects (user setting). When a file gets new pending changes, or changes are already pending when VS Code opens the project, bring this view up without taking keyboard focus, and hide it again when nothing is pending. Meant for a side-bar layout; in the bottom panel it would switch away from Terminal'));
   autoRevealRow.appendChild(autoRevealDescRow);
   behaviorSection.appendChild(autoRevealRow);
 
