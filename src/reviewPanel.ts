@@ -10,6 +10,7 @@ import { log } from './log';
 import type { ApiStatus } from './proposedApi';
 import { getUserSetting, setUserSetting, getReturnToView, setReturnToView, setGlobalIgnorePatterns, type UserSettingKey } from './userSettings';
 import { collectReturnOptions, type ReturnOption } from './containerOptions';
+import { RELEASES_URL, Updater } from './updater';
 
 import {
   acceptAllFiles,
@@ -79,6 +80,7 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
   /** Strip clicks and drags: a reveal is running, and the newest line asked for meanwhile. */
   private revealing = false;
   private nextReveal: { filePath: string; line: number } | undefined;
+  private updater: Updater;
 
   get loading(): boolean { return this._loading; }
 
@@ -95,6 +97,14 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
     private onBaselineChanged?: (filePath: string) => void,
     private onAfterHunkAction?: () => Promise<void>
   ) {
+    this.updater = new Updater({
+      currentVersion: String(context.extension.packageJSON.version),
+      install: async vsixPath => {
+        await vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(vsixPath));
+      },
+      onChange: () => this.postUpdateStatus(),
+      log,
+    });
     // autoRevealPanel is a user-level VS Code setting, so it can change at any time
     // (settings UI, settings.json, or the checkbox in our own settings screen).
     context.subscriptions.push(
@@ -164,6 +174,7 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
 
     webviewView.webview.onDidReceiveMessage(msg => {
       if (msg.command === 'ready') {
+        this.postUpdateStatus();
         if (this._loading) {
           this.view?.webview.postMessage({ type: 'loading', loading: true });
           if (this._loadingText) this.view?.webview.postMessage({ type: 'loadingText', text: this._loadingText });
@@ -312,6 +323,15 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
 
   private postViewport(): void {
     this.view?.webview.postMessage({ type: 'viewport', viewport: this._viewport });
+  }
+
+  /** The Updates section of the settings screen. Its own message: the file list is not rebuilt for it. */
+  private postUpdateStatus(): void {
+    this.view?.webview.postMessage({
+      type: 'updateStatus',
+      currentVersion: this.context.extension.packageJSON.version,
+      status: this.updater.status,
+    });
   }
 
   /** Progress line under "Initializing…" (e.g. "Saving baselines… 3,000 / 48,000"); '' = none yet. */
@@ -496,6 +516,15 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
         }
         break;
       }
+      case 'checkForUpdates':
+        await this.updater.check();
+        break;
+      case 'installUpdate':
+        await this.updater.install();
+        break;
+      case 'openReleases':
+        await vscode.env.openExternal(vscode.Uri.parse(RELEASES_URL));
+        break;
       case 'acceptAll':
         await acceptAllFiles(this.stateManager, this.onStateChanged);
         break;
