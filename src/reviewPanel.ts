@@ -13,7 +13,7 @@ import { collectReturnOptions, type ReturnOption } from './containerOptions';
 
 import {
   acceptAllFiles,
-  discardAllFiles,
+  confirmDiscardAll,
   acceptFileByPath,
   discardFileByPath,
   acceptHunk,
@@ -102,7 +102,7 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
       vscode.workspace.onDidChangeConfiguration(e => {
         if (!e.affectsConfiguration('hunktracker')) return;
         if (e.affectsConfiguration('hunktracker.autoRevealPanel')) {
-          // Treat whatever is pending right now as already seen
+          // Start over: if the setting was just turned on, whatever is pending now opens the panel
           this.knownPending = undefined;
         }
         this.refresh(); // keeps the checkboxes in our settings screen in sync
@@ -247,14 +247,24 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
    * VS Code has no API to collapse a single pane, so "hide" is the closest;
    * `<viewId>.removeView` is the per-view command behind the pane's "Hide" menu
    * item, and it is a no-op if hunktracker is the only view in its container.
-   * The first state seen (e.g. changes restored from the last session) only
-   * primes the baseline.
+   * The first state seen reveals the panel if anything is pending, so changes
+   * left from the last session or made while VS Code was closed do not go
+   * unnoticed; if nothing is pending it does nothing (no hide). refresh() is
+   * skipped while loading, so at startup this is the list after the startup sync.
    */
   private revealOnNewChanges(state: PanelState): void {
     const current = new Set(state.files.map(f => f.filePath));
     const previous = this.knownPending;
     this.knownPending = current;
-    if (!previous || !state.enabled || !this.autoRevealPanel) return;
+    if (!state.enabled || !this.autoRevealPanel) return;
+
+    if (!previous) {
+      if (current.size > 0) {
+        log(`autoRevealPanel: revealing panel, ${current.size} file(s) pending at startup`);
+        this.revealPanel();
+      }
+      return;
+    }
 
     if (current.size === 0) {
       if (previous.size > 0) {
@@ -265,10 +275,15 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
     }
 
     if (!Array.from(current).some(fp => !previous.has(fp))) return;
+    log('autoRevealPanel: revealing panel for new pending changes');
+    this.revealPanel();
+  }
+
+  /** Bring the pane up without taking keyboard focus. */
+  private revealPanel(): void {
     // No `view.visible` check: after the pane is hidden (removeView) the flag stays
     // true, which made this return early and the pane never came back. Revealing an
     // already visible pane is harmless.
-    log('autoRevealPanel: revealing panel for new pending changes');
     // WebviewView.show() does not bring back a view that was hidden (the close step
     // hides it), but the built-in focus command opens it, and its preserveFocus
     // option keeps the keyboard where it is. It also creates the view if it was
@@ -485,7 +500,7 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
         await acceptAllFiles(this.stateManager, this.onStateChanged);
         break;
       case 'discardAll':
-        await discardAllFiles(this.stateManager, this.fileWatcher, this.onStateChanged);
+        await confirmDiscardAll(this.stateManager, this.fileWatcher, this.onStateChanged);
         break;
       case 'acceptFile':
         if (msg.filePath) {
